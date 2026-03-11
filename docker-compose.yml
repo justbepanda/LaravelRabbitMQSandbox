@@ -1,0 +1,144 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    image: eda-app
+    container_name: app
+    restart: unless-stopped
+    networks:
+      - p-network
+    volumes:
+      - ./:/var/www
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  nginx:
+    build:
+      context: .
+      dockerfile: docker/nginx/Dockerfile
+    image: eda-nginx
+    container_name: nginx
+    restart: unless-stopped
+    ports:
+      - "8001:80"
+    networks:
+      - p-network
+    volumes:
+      - ./:/var/www
+    depends_on:
+      - app
+
+  db:
+    image: postgres:17-alpine
+    container_name: db
+    networks:
+      - p-network
+    environment:
+      POSTGRES_USER: ${DB_USERNAME:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_DATABASE:-rabbit}
+    ports:
+      - "54321:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-postgres} -d ${DB_DATABASE:-rabbit}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  db_test:
+    image: postgres:17-alpine
+    container_name: db-test
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: test
+    networks:
+      - p-network
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  redis:
+    image: redis:alpine
+    container_name: redis
+    networks:
+      - p-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: rabbitmq
+    networks:
+      - p-network
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBIT_USER:-admin}
+      RABBITMQ_DEFAULT_PASS: ${RABBIT_PASS:-admin}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  horizon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: eda-app
+    container_name: horizon
+    restart: unless-stopped
+    networks:
+      - p-network
+    volumes:
+      - ./:/var/www
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    command: php artisan horizon
+
+  queue-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: eda-app
+    container_name: worker
+    restart: always
+    networks:
+      - p-network
+    volumes:
+      - ./:/var/www
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    command: php artisan queue:work rabbitmq --queue=default,email.notifications,analytics.events
+
+networks:
+  p-network:
+    driver: bridge
+
+volumes:
+  pgdata:
+  rabbitmq_data:
